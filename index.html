@@ -3725,6 +3725,13 @@ async function importacaoPorDia(de, ate, progresso) {
     });
     off += data.length; if (progresso) progresso('Lendo pedidos importados… ' + fmtInt(off));
   }
+  // Pedidos antigos são arquivados fora do banco: nesses dias vale o resumo gravado antes da limpeza.
+  const { data: resumo, error: er } = await supabaseClient.from('importacao_diaria').select('data, pedidos, itens').gte('data', de).lte('data', ate);
+  if (er) throw new Error('Erro ao ler o resumo de importação: ' + er.message);
+  (resumo || []).forEach(r => {
+    const d = porDia[r.data];
+    if (d && Number(r.pedidos) > d.p) { d.p = Number(r.pedidos); d.i = Number(r.itens) || 0; }
+  });
   return porDia;
 }
 
