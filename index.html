@@ -3192,6 +3192,63 @@ function avisoSap() {
   return ' <span class="aviso-sap" title="' + t + '" style="cursor:help">⚠️</span>';
 }
 
+// ⚠️ de atualização pendente (02/12): o robô grava cada tela conforme baixa; enquanto uma tela não recebeu a
+// atualização do dia (import_log mais novo antes das 01h de hoje = dia operacional), o menu e os títulos dos
+// gráficos dela mostram ⚠️ com a hora do último dado. Erro na consulta: não mostra nada (nunca atrapalha a tela).
+const PEND_TIPOS = { outbound: ['operacao'], inbound: ['inbound'], estoque: ['estoque'], reversa: ['reversa'], balanco: ['balanco'] };
+let pendStatus = {}, pendObs = null;
+function pendInicioDia() { const d = new Date(); if (d.getHours() < 1) d.setDate(d.getDate() - 1); d.setHours(1, 0, 0, 0); return d; }
+function pendData(v) { return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : v + 'Z'); }
+async function carregarPendencias() {
+  try {
+    const r = await supabaseClient.from('import_log').select('tipo_base,concluido_em').order('concluido_em', { ascending: false }).limit(200);
+    if (r.error || !r.data) return;
+    const ult = {};
+    r.data.forEach(function (x) { if (!ult[x.tipo_base]) ult[x.tipo_base] = pendData(x.concluido_em); });
+    const ini = pendInicioDia(), domingo = new Date().getDay() === 0;
+    pendStatus = {};
+    Object.keys(PEND_TIPOS).forEach(function (sec) {
+      const datas = PEND_TIPOS[sec].map(function (t) { return ult[t]; }).filter(Boolean);
+      if (!datas.length || domingo) return;
+      const d = new Date(Math.min.apply(null, datas));
+      if (d < ini) pendStatus[sec] = 'Atualização de hoje pendente · último dado de ' +
+        d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    });
+    marcarPendencias();
+  } catch (e) {}
+}
+function marcarPendencias() {
+  document.querySelectorAll('.menu-item').forEach(function (m) {
+    const sec = (/mostrarSecao\('([a-z]+)'\)/.exec(m.getAttribute('onclick') || '') || [])[1];
+    let s = m.querySelector('.aviso-pend');
+    if (sec && pendStatus[sec]) {
+      if (!s) { s = document.createElement('span'); s.className = 'aviso-pend'; s.textContent = ' ⚠️'; m.appendChild(s); }
+      s.title = pendStatus[sec];
+    } else if (s) s.remove();
+  });
+  Object.keys(PEND_TIPOS).forEach(function (sec) {
+    const box = document.getElementById('secao-' + sec); if (!box) return;
+    box.querySelectorAll('.section-title').forEach(function (t) {
+      let s = t.querySelector(':scope > .aviso-pend');
+      if (pendStatus[sec]) {
+        if (!s) { s = document.createElement('span'); s.className = 'aviso-pend'; s.textContent = ' ⚠️'; s.style.cursor = 'help'; t.appendChild(s); }
+        s.title = pendStatus[sec];
+      } else if (s) s.remove();
+    });
+  });
+}
+function iniciarPendencias() {
+  carregarPendencias();
+  setInterval(carregarPendencias, 5 * 60 * 1000);
+  // as telas são montadas depois (ao abrir cada seção): marca de novo quando o conteúdo muda
+  if (!pendObs) {
+    let agendado = false;
+    pendObs = new MutationObserver(function () { if (agendado) return; agendado = true; setTimeout(function () { agendado = false; pendObs.disconnect(); marcarPendencias(); observarPend(); }, 300); });
+    observarPend();
+  }
+}
+function observarPend() { const m = document.querySelector('main.conteudo'); if (m) pendObs.observe(m, { childList: true, subtree: true }); }
+
 function renderLeadtimes(atual) {
   document.getElementById('leadtimeRow').innerHTML =
     mkLeadCard('Leadtime SAP → WMS' + avisoSap(), atual.leadtimes.sap_wms, fmtH) +
@@ -5275,6 +5332,7 @@ async function aplicarSessao(session) {
 
   mostrarSecao('outbound');
   carregarDatasHistorico();
+  iniciarPendencias();
   if (perfilAtual === 'admin') { renderCapacidades(); renderDiasEspeciais(); renderExcecoesGabarito(); }
 }
 
