@@ -1483,10 +1483,40 @@ async function carregarPedidosJanela() {
     avisarPaginaNoMesmoInstante(data, "importado_em", LOTE);
     desdePag = proximaPagina(desdePag, data[data.length - 1].importado_em);
   }
+  await completarComResumoImportacao(porDia, desdeISO);
   _integracaoCache = { ts: Date.now(), porDia: porDia, ordens: ordens };
   return _integracaoCache;
 }
+// Pedidos antigos são arquivados fora do banco: nos dias com mais de DIAS_PEDIDOS_NO_BANCO vale o resumo
+// gravado antes da limpeza (importacao_diaria), para o teto histórico de 60 dias não encolher.
+const DIAS_PEDIDOS_NO_BANCO = 31;
+async function completarComResumoImportacao(porDia, desdeISO) {
+  const corte = new Date();
+  corte.setDate(corte.getDate() - DIAS_PEDIDOS_NO_BANCO);
+  const { data, error } = await supabaseClient.from("importacao_diaria")
+    .select("data, itens, itens_cancelados").gte("data", desdeISO).lt("data", paraDataISOLocal(corte));
+  if (error) { console.error("Erro ao ler o resumo de importação:", error); return; }
+  (data || []).forEach(function(r) {
+    const itens = Number(r.itens) - Number(r.itens_cancelados || 0);
+    if (itens > (porDia[r.data] || 0)) porDia[r.data] = itens;
+  });
+}
 async function buscarIntegracaoPorDia() { return (await carregarPedidosJanela()).porDia; }
+
+// Foto diária do backlog (tabela backlog_diario): os últimos dias encerrados são regravados a cada
+// processamento; os mais antigos ficam como estão, mesmo depois que os pedidos deles forem arquivados.
+const DIAS_REGRAVA_BACKLOG = 7;
+async function guardarBacklogDiario(dias, hojeISO, calculado) {
+  try {
+    const linhas = [];
+    dias.forEach(function(d, i) {
+      if (d < hojeISO && calculado.valores[i] != null) linhas.push({ dia: d, backlog_itens: calculado.valores[i], origem: calculado.origem[i], atualizado_em: new Date().toISOString() });
+    });
+    if (!linhas.length) return;
+    const { error } = await supabaseClient.from("backlog_diario").upsert(linhas.slice(-DIAS_REGRAVA_BACKLOG), { onConflict: "dia" });
+    if (error) console.error("Não gravei a foto diária do backlog:", error);
+  } catch (e) { console.error("Não gravei a foto diária do backlog:", e); }
+}
 
 // Backlog EFETIVO no fim de cada dia da janela: itens já integrados (importado_em <= dia)
 // e ainda não expedidos naquele dia (sem processado_em, ou processado depois). Cancelados
@@ -1863,7 +1893,7 @@ async function computarBacklogPrevisto(efetivosProntos, itensEmFluxo) {   // ite
   const integracao = efetivosProntos ? {} : await buscarIntegracaoPorDia();
   let backlogEfetivo, origemEfetivo;
   if (efetivosProntos) { backlogEfetivo = efetivosProntos.backlog_efetivo; origemEfetivo = efetivosProntos.backlog_efetivo_origem || null; }
-  else { const r = await calcularBacklogEfetivoPorFoto(dias, hojeISO, itensEmFluxo); backlogEfetivo = r.valores; origemEfetivo = r.origem; }
+  else { const r = await calcularBacklogEfetivoPorFoto(dias, hojeISO, itensEmFluxo); backlogEfetivo = r.valores; origemEfetivo = r.origem; await guardarBacklogDiario(dias, hojeISO, r); }
 
   const idxHoje = dias.indexOf(hojeISO);
   // Backlog real de hoje = itens em operação (Itens em fluxo, calculado só em itens), não o derivado dos pedidos

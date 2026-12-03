@@ -3739,13 +3739,16 @@ async function importacaoPorDia(de, ate, progresso) {
 function exportarHistoricoOutbound() {
   abrirExportPeriodo({
     titulo: 'Histórico de atualizações — Outbound',
-    descricao: 'Por dia: pedidos e itens importados (data de importação, sem cancelados), pedidos e itens em fluxo na última atualização do dia, o expedido no dia e a quebra por data FIFO.',
+    descricao: 'Por dia: pedidos e itens importados (data de importação, sem cancelados), pedidos e itens em fluxo na última atualização do dia, o expedido no dia, o backlog em tela no fim do dia e a quebra por data FIFO.',
     exportar: async ({ de, ate, progresso }) => {
       const snaps = await snapshotsPorDia('outbound', de, ate,
         { kpis: 'payload->kpis', fifo: 'payload->backlog_fifo' }, progresso);
       const { data: exp, error } = await supabaseClient.from('expedicao_diaria').select('data, itens_expedidos, pedidos_expedidos').gte('data', de).lte('data', ate);
       if (error) throw new Error('Erro ao ler a expedição: ' + error.message);
       const expDia = {}; (exp || []).forEach(r => expDia[r.data] = r);
+      const { data: bkl, error: eb } = await supabaseClient.from('backlog_diario').select('dia, backlog_itens').gte('dia', de).lte('dia', ate);
+      if (eb) throw new Error('Erro ao ler a foto diária do backlog: ' + eb.message);
+      const bklDia = {}; (bkl || []).forEach(r => bklDia[r.dia] = r.backlog_itens);
       const imp = await importacaoPorDia(de, ate, progresso);
       const resumo = [], fifo = [];
       listaDias(de, ate).forEach(d => {
@@ -3753,14 +3756,15 @@ function exportarHistoricoOutbound() {
         resumo.push({ 'Data': isoParaBR(d), 'Atualização': s ? horaBR(s._t) : 'sem atualização',
           'Pedidos importados': imp[d].p, 'Itens importados': imp[d].i,
           'Pedidos em fluxo': s ? k.pedidos_em_fluxo : null, 'Itens em fluxo': s ? k.itens_em_fluxo : null,
-          'Itens expedidos no dia': e ? e.itens_expedidos : null, 'Pedidos expedidos no dia': e ? e.pedidos_expedidos : null });
+          'Itens expedidos no dia': e ? e.itens_expedidos : null, 'Pedidos expedidos no dia': e ? e.pedidos_expedidos : null,
+          'Backlog no fim do dia (itens)': bklDia[d] === undefined ? null : Number(bklDia[d]) });
         if (!s) return;
         const tf = (s.fifo || []).reduce((a, f) => a + (Number(f.valor) || 0), 0) || 1;
         (s.fifo || []).forEach(f => fifo.push({ 'Data': isoParaBR(d), 'Data FIFO (dias)': f.label === '04+' ? '4 ou mais' : String(Number(f.label)),
           'Itens': Number(f.valor) || 0, '%': r2((Number(f.valor) || 0) / tf * 100) }));
       });
       await baixarXLSXAbas([
-        { nome: 'Resumo diário', linhas: resumo, inteiro: ['Pedidos importados', 'Itens importados', 'Pedidos em fluxo', 'Itens em fluxo', 'Itens expedidos no dia', 'Pedidos expedidos no dia'] },
+        { nome: 'Resumo diário', linhas: resumo, inteiro: ['Pedidos importados', 'Itens importados', 'Pedidos em fluxo', 'Itens em fluxo', 'Itens expedidos no dia', 'Pedidos expedidos no dia', 'Backlog no fim do dia (itens)'] },
         { nome: 'Backlog FIFO', linhas: fifo, inteiro: ['Itens'], pct: ['%'] },
       ], 'Historico_Outbound_' + de + '_a_' + ate + '.xlsx');
     },
