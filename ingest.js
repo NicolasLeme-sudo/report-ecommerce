@@ -894,7 +894,7 @@ async function lerArquivoGuardado(caminho) {
 // a versão antiga e gravando números defasados sem erro nenhum. Já aconteceu:
 // correções do balanço publicadas de manhã só entraram no dado no dia seguinte.
 // Atualizar esta data ao mexer em regra de cálculo deste arquivo.
-var INGEST_VERSAO = "2026-11-24";
+var INGEST_VERSAO = "2026-12-03";
 
 async function salvarSnapshot(pagina, tipo, payload) {
   // Grava a versão junto do payload — assim dá pra auditar depois qual código
@@ -1441,6 +1441,8 @@ async function buscarSegmentos() {
 // gráfico de backlog previsto — buscado uma vez por processamento (cache curto).
 // Ordenado e paginado até a página vazia, senão a paginação pula/repete linhas.
 let _integracaoCache = null;
+// Pedido cancelado vem com situacao CANCELADO (o status_calculado dele pode ser uma etapa qualquer).
+function pedidoCancelado(p) { return p.situacao === "CANCELADO" || p.status_calculado === "Cancelado"; }
 async function carregarPedidosJanela() {
   if (_integracaoCache && Date.now() - _integracaoCache.ts < 120000) return _integracaoCache;
   const desde = new Date();
@@ -1470,11 +1472,10 @@ async function carregarPedidosJanela() {
       vistos.add(r.pedido_venda);
       const qtd = Number(r.qtd_total_produto) || 0;
       const imp = paraDataISOLocal(dataDoBanco(r.importado_em));
+      if (pedidoCancelado(r)) return;                    // cancelado não conta como importado
       porDia[imp] = (porDia[imp] || 0) + qtd;
-      // pedido cancelado vem com situacao CANCELADO (o status_calculado dele pode ser uma etapa qualquer)
-      const cancelado = r.situacao === "CANCELADO" || r.status_calculado === "Cancelado";
       const exp = (r.situacao === "EXPEDIDO" && r.processado_em) ? paraDataISOLocal(dataDoBanco(r.processado_em)) : null;
-      if (!cancelado) ordens.push({ imp: imp, exp: exp, qtd: qtd,
+      ordens.push({ imp: imp, exp: exp, qtd: qtd,
         impT: dataDoBanco(r.importado_em).getTime(),
         expT: (r.situacao === "EXPEDIDO" && r.processado_em) ? dataDoBanco(r.processado_em).getTime() : null });
     });
@@ -1593,7 +1594,7 @@ async function computarIntegracao7Dias(pedidos) {
   const itensPorDia = {};
   dias.forEach(function(d){ itensPorDia[d] = 0; });
   pedidos.forEach(function(p){
-    if (p.importado_em) {
+    if (p.importado_em && !pedidoCancelado(p)) {
       const diaISO = paraDataISOLocal(p.importado_em);
       if (itensPorDia[diaISO] !== undefined) {
         itensPorDia[diaISO] += (p.qtd_total_produto || 0);
