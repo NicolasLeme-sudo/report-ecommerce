@@ -4184,21 +4184,35 @@ var embalasBarraMap = new Map();
     return linhas;
   }
 
-  // Leitura do Troca E-comm por ÍNDICE FIXO (evita problemas de encoding nos nomes com acento)
-  // Col 0=Loja, 1=Reversa, 2=Data de criação, 8=Status, 16=Previsão entrega, 30=Estado, 63=NF Devolução
+  // Colunas localizadas pelo NOME no cabeçalho: a plataforma inclui colunas novas no meio
+  // (07/12: "ID da reversa" no início e leitura por posição gravou telefone no lugar do estado).
+  // A chave ignora acentos e caracteres fora de a-z, para não depender do encoding.
   var linhasTrocaParseadas = parseCSVCompleto(textoTroca, sep);
+  function chaveColuna(nome) {
+    return String(nome || "").normalize("NFC").toLowerCase().replace(/[^a-z]/g, "");
+  }
+  var cabecalhoTroca = (linhasTrocaParseadas[0] || []).map(chaveColuna);
+  var colTroca = {};
+  var colAusentes = [];
+  ["Loja", "Reversa", "Data de criação", "Status", "Previsão de entrega", "Estado", "Nota Fiscal de Devolução"].forEach(function(nome) {
+    colTroca[nome] = cabecalhoTroca.indexOf(chaveColuna(nome));
+    if (colTroca[nome] < 0) colAusentes.push(nome);
+  });
+  if (colAusentes.length) {
+    throw new Error("O CSV do Troca E-comm veio sem a(s) coluna(s): " + colAusentes.join(", ") + ". A Reversa não foi atualizada.");
+  }
   var linhasTroca = [];
   for (var ti = 1; ti < linhasTrocaParseadas.length; ti++) {
     var cols = linhasTrocaParseadas[ti];
     if (cols.length < 9) continue;
     linhasTroca.push({
-      "Loja":            (cols[0]||"").trim(),
-      "Reversa":         (cols[1]||"").trim(),
-      "Data de criacao":  (cols[2]||"").trim(),
-      "Status":          (cols[8]||"").trim(),
-      "Previsao":        (cols[16]||"").trim(),
-      "Estado":          (cols[30]||"").trim(),
-      "NF Devolucao":    (cols[63]||"").trim()
+      "Loja":            (cols[colTroca["Loja"]]||"").trim(),
+      "Reversa":         (cols[colTroca["Reversa"]]||"").trim(),
+      "Data de criacao":  (cols[colTroca["Data de criação"]]||"").trim(),
+      "Status":          (cols[colTroca["Status"]]||"").trim(),
+      "Previsao":        (cols[colTroca["Previsão de entrega"]]||"").trim(),
+      "Estado":          (cols[colTroca["Estado"]]||"").trim(),
+      "NF Devolucao":    (cols[colTroca["Nota Fiscal de Devolução"]]||"").trim()
     });
   }
   console.log("Troca E-comm:", linhasTroca.length, "linhas lidas (parser CSV com aspas)");
