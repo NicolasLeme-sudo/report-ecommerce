@@ -376,9 +376,12 @@ function calcularStatus(p) {
 
   const wms = (p.status_nf || "").toUpperCase();
 
+  // Quarentena (10/12): cancelamento já solicitado ao fiscal, conta como cancelado.
+  if (wms === "QUARENTENA") return "Cancelado";
+
   // 01 - Gerar: pedido importado mas ainda não liberado para separação
   if (wms === "IMPORTADO" || wms === "AG. FORMAÇÃO DE ROMANEIO/ONDA" ||
-      wms === "AG. FORMACAO DE ROMANEIO/ONDA" || wms === "QUARENTENA") {
+      wms === "AG. FORMACAO DE ROMANEIO/ONDA") {
     return "01 - Gerar";
   }
 
