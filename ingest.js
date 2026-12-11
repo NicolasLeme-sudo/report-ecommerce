@@ -1492,7 +1492,7 @@ async function carregarPedidosJanela() {
 }
 // Pedidos antigos são arquivados fora do banco: nos dias com mais de DIAS_PEDIDOS_NO_BANCO vale o resumo
 // gravado antes da limpeza (importacao_diaria), para o teto histórico de 60 dias não encolher.
-const DIAS_PEDIDOS_NO_BANCO = 31;
+const DIAS_PEDIDOS_NO_BANCO = 10;   // mesmo corte da limpeza semanal (backup-supabase\semanal.js, DIAS_PEDIDOS)
 async function completarComResumoImportacao(porDia, desdeISO) {
   const corte = new Date();
   corte.setDate(corte.getDate() - DIAS_PEDIDOS_NO_BANCO);
@@ -1593,9 +1593,21 @@ async function calcularBacklogEfetivoPorFoto(dias, hojeISO, itensEmFluxo) {
     return v;
   };
 
+  // dias além dos pedidos guardados no banco: vale a foto diária já gravada (backlog_diario)
+  // (os últimos DIAS_REGRAVA_BACKLOG dias seguem recalculados e regravados; DIAS_PEDIDOS_NO_BANCO dá a folga)
+  const corte = new Date(); corte.setDate(corte.getDate() - DIAS_REGRAVA_BACKLOG);
+  const corteISO = paraDataISOLocal(corte);
+  const salvo = {};
+  try {
+    const { data: bd, error: eb } = await supabaseClient.from("backlog_diario").select("dia, backlog_itens").gte("dia", dias[0]).lt("dia", corteISO);
+    if (eb) throw eb;
+    (bd || []).forEach(function(r){ if (r.backlog_itens != null) salvo[r.dia] = Number(r.backlog_itens); });
+  } catch (e) { console.error("Erro ao ler a foto diária do backlog:", e); }
+
   const valores = [], origem = [];
   dias.forEach(function(d) {
     if (d > hojeISO) { valores.push(null); origem.push(null); return; }
+    if (d < corteISO && salvo[d] !== undefined) { valores.push(salvo[d]); origem.push("foto"); return; }
     if (d === hojeISO) { valores.push(fotos[d] ? Math.round(fotos[d].itens) : null); origem.push("parcial"); return; }
     const T = fimDoDia(d);
     const prox = listaFotos.find(function(f){ return f.t >= T; });
