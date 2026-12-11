@@ -693,13 +693,21 @@ async function processarRelatoriosDaOperacao(files, options) {
     totalItens + " itens. Enviando para o Supabase..."
   );
 
-  await upsertPedidos(pedidosProcessados);
+  // Pedido encerrado há mais de DIAS_PEDIDOS_NO_BANCO dias NÃO é gravado: a limpeza semanal
+  // já o arquivou e o robô (que baixa o Exp desde o pedido aberto mais antigo) o traria de volta.
+  // KPIs e snapshot seguem usando a lista completa em memória.
+  const aGravar = await pedidosParaGravar(pedidosProcessados);
+  if (aGravar.length < pedidosProcessados.length) {
+    onProgress("Gravando " + aGravar.length + " de " + pedidosProcessados.length + " pedidos (" +
+      (pedidosProcessados.length - aGravar.length) + " encerrados há mais de " + DIAS_PEDIDOS_NO_BANCO + " dias ficam só no snapshot).");
+  }
+  await upsertPedidos(aGravar);
   // pedido_itens tem FK pra pedidos.pedido_venda — mas itensPorPedido vem do
   // arquivo "Itens de NF de Saída", uma fonte independente de
   // Acompanhamento_Op/Exp, e pode citar um pedido_venda que não existe (ou
   // ainda não existe) em pedidos. Sem filtrar, isso derruba o lote inteiro
   // com "violates foreign key constraint pedido_itens_pedido_venda_fkey".
-  const pedidosValidos = new Set(pedidosProcessados.map(function(p){ return p.pedido_venda; }));
+  const pedidosValidos = new Set(aGravar.map(function(p){ return p.pedido_venda; }));
   await upsertPedidoItens(itensPorPedido, pedidosValidos);
 
   onProgress("Gerando payload do dashboard...");
@@ -739,6 +747,43 @@ function falharSeErro(resultado, contexto) {
     console.error(contexto + ":", resultado.error);
     throw new Error(contexto + ": " + resultado.error.message);
   }
+}
+
+// Mesma regra da limpeza semanal (backup-supabase\semanal.js, regraEcommerce):
+// encerrado (situacao != ABERTO) e data de referência (processado_em, senão coletado_em,
+// senão importado_em) anterior ao corte. A data é comparada em UTC (toISOString), como o banco
+// guarda e como a limpeza lê; o corte é o dia local ao meio-dia menos N dias, igual ao diasAtras da limpeza.
+// Nunca menos de 6 dias: o telão relê os últimos 5 dias pela função produtividade_faturado.
+const MIN_DIAS_PEDIDOS_NO_BANCO = 6;
+function corteDePedidosNoBanco() {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - Math.max(MIN_DIAS_PEDIDOS_NO_BANCO, DIAS_PEDIDOS_NO_BANCO));
+  return paraDataISOLocal(d);
+}
+function pedidoEncerradoAntigo(p, corte) {
+  if (p.situacao === "ABERTO") return false;
+  const ref = p.processado_em || p.coletado_em || p.importado_em;
+  return !!ref && ref.toISOString().slice(0, 10) < corte;
+}
+async function pedidosParaGravar(pedidos) {
+  const corte = corteDePedidosNoBanco();
+  const antigos = pedidos.filter(function(p){ return pedidoEncerradoAntigo(p, corte); });
+  if (antigos.length === 0) return pedidos;
+  // Exceção: pedido ainda ABERTO no banco precisa ser gravado para fechar.
+  const abertosNoBanco = new Set();
+  const PAGINA = 1000;
+  for (let ate = 0; ; ate += PAGINA) {
+    const { data, error } = await supabaseClient.from("pedidos").select("pedido_venda")
+      .eq("situacao", "ABERTO").order("pedido_venda", { ascending: true }).range(ate, ate + PAGINA - 1);
+    // Sem conseguir ler, grava tudo (o comportamento antigo) em vez de deixar pedido aberto para trás.
+    if (error) { console.error("Erro ao ler pedidos abertos do banco:", error); return pedidos; }
+    (data || []).forEach(function(r){ abertosNoBanco.add(Number(r.pedido_venda)); });
+    if (!data || data.length < PAGINA) break;
+  }
+  const descartar = new Set(antigos.filter(function(p){ return !abertosNoBanco.has(p.pedido_venda); })
+    .map(function(p){ return p.pedido_venda; }));
+  return pedidos.filter(function(p){ return !descartar.has(p.pedido_venda); });
 }
 
 async function upsertPedidos(pedidos) {
