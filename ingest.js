@@ -3351,6 +3351,8 @@ async function processarBalanco(files, options) {
 
     const estoque = estoqueBruto;
     if (estoque === 0) return;
+    // 15/12: endereço K08 fica fora do balanço (pedido do Nicolas): não entra em "Material em análise" nem nas exportações.
+    if (String(r["Local"] || "").substring(0, 3).toUpperCase() === "K08") return;
 
     const local = String(r["Local"] || "");
     const barra = String(r["Barra"] || "").trim();
