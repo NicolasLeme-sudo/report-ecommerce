@@ -4197,11 +4197,14 @@ var embalasBarraMap = new Map();
     }
   });
 
-  onProgress("Itens processados. Lendo Troca E-comm...");
+  // 15/12: o Troca E-comm só abastece a tela de Reversa (ainda sem uso na operação): sem o arquivo a Reversa grava mesmo assim,
+  // com os números do Troca zerados, e o Controle de NF Reversa (que alimenta o Balanço) não fica parado esperando o CSV.
+  var semTroca = !files.arquivoTroca;
+  onProgress(semTroca ? "Itens processados. Sem o arquivo do Troca E-comm (só abastece a tela de Reversa)..." : "Itens processados. Lendo Troca E-comm...");
 
   // ---- TROCA E-COMM (CSV/TSV) — encoding Latin-1/CP1252 ----
   // O arquivo exportado pelo Troca E-comm usa Latin-1, não UTF-8
-    var textoTroca = await new Promise(function(resolve) {
+    var textoTroca = semTroca ? "" : await new Promise(function(resolve) {
     var r = new FileReader();
     r.onload = function(e){ resolve(e.target.result); };
     r.readAsText(files.arquivoTroca, 'utf-8');
@@ -4260,7 +4263,7 @@ var embalasBarraMap = new Map();
     colTroca[nome] = cabecalhoTroca.indexOf(chaveColuna(nome));
     if (colTroca[nome] < 0) colAusentes.push(nome);
   });
-  if (colAusentes.length) {
+  if (colAusentes.length && !semTroca) {
     throw new Error("O CSV do Troca E-comm veio sem a(s) coluna(s): " + colAusentes.join(", ") + ". A Reversa não foi atualizada.");
   }
   var linhasTroca = [];
