@@ -3231,7 +3231,7 @@ function marcarPendencias() {
     box.querySelectorAll('.section-title').forEach(function (t) {
       let s = t.querySelector(':scope > .aviso-pend');
       if (pendStatus[sec]) {
-        if (!s) { s = document.createElement('span'); s.className = 'aviso-pend'; s.textContent = ' ⚠️'; s.style.cursor = 'help'; t.appendChild(s); }
+        if (!s) { s = document.createElement('span'); s.className = 'aviso-pend'; s.textContent = ' ⚠️'; s.style.cursor = 'help'; t.insertBefore(s, t.querySelector(':scope > div')); }
         s.title = pendStatus[sec];
       } else if (s) s.remove();
     });
