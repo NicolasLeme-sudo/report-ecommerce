@@ -1946,13 +1946,32 @@ async function buscarMarcasPorLote(coluna, valores) {
   return mapa;
 }
 
+// Estoque WMS por endereço do último Atualizar Balanço. Desde 18/12/2026 fica
+// num arquivo gzip no Storage (ver gravarDetalheWmsArquivo, ingest.js); a
+// tabela balanco_wms_detalhado só tem dado se o upload do arquivo falhou —
+// por isso ela vale quando tiver linhas, e o arquivo vale no caso normal.
+async function carregarWmsDetalhado() {
+  const tabela = await supabaseClient.from('balanco_wms_detalhado').select('id').limit(1);
+  if (!tabela.error && tabela.data && tabela.data.length) {
+    return buscarTudoPaginado('balanco_wms_detalhado', 'local, tipo_local, barra, codigo_produto, estoque_total');
+  }
+  const { data, error } = await supabaseClient.storage.from('arquivos-abastecimento').download('balanco/wms_detalhado.json.gz');
+  if (error || !data) throw new Error('Detalhe do Estoque WMS não encontrado — rode o Atualizar Balanço.');
+  const desc = await descomprimirGzip(data);
+  const json = JSON.parse(await (desc || data).text());
+  const c = json.colunas;
+  return json.linhas.map(function (l) {
+    const o = {}; for (let i = 0; i < c.length; i++) o[c[i]] = l[i]; return o;
+  });
+}
+
 async function gerarDivergenciaBalancoSkus() {
   const { data: excecoesData, error: errExc } = await supabaseClient
     .from('gabarito_endereco_excecao').select('prefixo, classificacao');
   if (errExc) throw errExc;
   const excecoes = new Map((excecoesData || []).map(function(e) { return [e.prefixo, e.classificacao]; }));
 
-  const wmsLinhas = await buscarTudoPaginado('balanco_wms_detalhado', 'local, tipo_local, barra, codigo_produto, estoque_total');
+  const wmsLinhas = await carregarWmsDetalhado();
 
   // Marca (pra virar "Vendável Mizuno/Olympikus/Under Armour") só é
   // buscada pros candidatos que realmente vão precisar — evita carregar
@@ -2164,16 +2183,8 @@ async function buscarEnderecosNaoConformes() {
   const prefixosComExcecao = new Set((excecoes || []).map(function(e) { return e.prefixo; }));
 
   const porPrefixo = new Map();
-  const LOTE = 1000;
-  let offset = 0;
-  while (true) {
-    const { data, error } = await supabaseClient
-      .from('balanco_wms_detalhado')
-      .select('local, tipo_local, estoque_total')
-      .range(offset, offset + LOTE - 1);
-    if (error) throw error;
-    if (!data || data.length === 0) break;
-
+  {
+    const data = await carregarWmsDetalhado();
     data.forEach(function(r) {
       const classif = classificarEnderecoWMS(r.local, r.tipo_local);
       if (classif !== 'Outros') return;
@@ -2189,9 +2200,6 @@ async function buscarEnderecosNaoConformes() {
       reg.enderecos.add(r.local);
       reg.qtde_total += Number(r.estoque_total) || 0;
     });
-
-    offset += data.length;
-    if (data.length < LOTE) break; // página não veio cheia = acabou
   }
 
   return Array.from(porPrefixo.values())

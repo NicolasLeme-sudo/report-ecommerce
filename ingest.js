@@ -936,6 +936,61 @@ async function lerArquivoGuardado(caminho) {
   return (desc || data).text();
 }
 
+// Detalhe do Estoque WMS por endereço (último Atualizar Balanço) como arquivo
+// gzip no Storage, no lugar da tabela balanco_wms_detalhado (18/12/2026).
+// Formato compacto: { gerado_em, colunas, linhas: [[local, tipo_local, barra,
+// codigo_produto, estoque_total], ...] }. Lido por carregarWmsDetalhado (index.html).
+var CAMINHO_WMS_DETALHADO = "balanco/wms_detalhado.json.gz";
+async function gravarDetalheWmsArquivo(registros, onProgress) {
+  try {
+    if (typeof CompressionStream === "undefined") return false;
+    const corpoJson = JSON.stringify({
+      gerado_em: new Date().toISOString(),
+      colunas: ["local", "tipo_local", "barra", "codigo_produto", "estoque_total"],
+      linhas: registros.map(function (r) { return [r.local, r.tipo_local, r.barra, r.codigo_produto, r.estoque_total]; }),
+    });
+    const gz = await new Response(new Blob([corpoJson]).stream().pipeThrough(new CompressionStream("gzip"))).blob();
+    const { error } = await supabaseClient.storage.from("arquivos-abastecimento")
+      .upload(CAMINHO_WMS_DETALHADO, gz, { upsert: true, contentType: "application/gzip" });
+    if (error) { console.error("Detalhe WMS no Storage:", error); return false; }
+    if (onProgress) onProgress("Detalhe por endereço: " + registros.length.toLocaleString('pt-BR') + " linhas guardadas em arquivo (" + Math.round(gz.size / 1024) + " KB).");
+    return true;
+  } catch (e) {
+    console.error("Detalhe WMS no Storage:", e);
+    return false;
+  }
+}
+
+// Planta 3D (tela Estoque): ocupação agregada por bloco × rua × prédio × piso,
+// mesma regra da antiga vw_ocupacao_mapa (só PICKING, endereço no padrão
+// [ABCEFG] + 8 dígitos). ~8 mil linhas no lugar das ~290 mil do detalhe.
+async function gravarOcupacaoMapa(registros, onProgress) {
+  const agora = new Date().toISOString();
+  const grupos = new Map();
+  registros.forEach(function (r) {
+    const local = String(r.local || "");
+    if (r.tipo_local !== "PICKING" || !/^[ABCEFG][0-9]{8}$/.test(local)) return;
+    const k = local.substring(0, 1) + "|" + local.substring(1, 3) + "|" + local.substring(3, 6) + "|" + local.substring(6, 7);
+    let g = grupos.get(k);
+    if (!g) {
+      g = { bloco: local.substring(0, 1), rua: parseInt(local.substring(1, 3), 10), predio: parseInt(local.substring(3, 6), 10),
+            piso: parseInt(local.substring(6, 7), 10), locais: new Set(), saldo: 0 };
+      grupos.set(k, g);
+    }
+    g.locais.add(local);
+    g.saldo += Number(r.estoque_total) || 0;
+  });
+  const linhas = Array.from(grupos.values()).map(function (g) {
+    return { bloco: g.bloco, rua: g.rua, predio: g.predio, piso: g.piso, enderecos: g.locais.size, saldo: g.saldo, gerado_em: agora };
+  });
+  const del = await supabaseClient.from("balanco_ocupacao_mapa").delete().gte("rua", 0);
+  if (del.error) { if (onProgress) onProgress("⚠ Planta 3D não atualizada: " + del.error.message); return; }
+  for (let i = 0; i < linhas.length; i += 2000) {
+    const r = await supabaseClient.from("balanco_ocupacao_mapa").insert(linhas.slice(i, i + 2000));
+    if (r.error) { if (onProgress) onProgress("⚠ Planta 3D não atualizada: " + r.error.message); return; }
+  }
+}
+
 // Carimbo de versão do ingest.js. Serve para saber QUAL código gerou um
 // snapshot: o ingest.js roda no navegador do operador, então uma aba aberta
 // desde antes de um deploy (ou um arquivo em cache) continua processando com
@@ -3404,6 +3459,17 @@ async function processarBalanco(files, options) {
   // Guarda o detalhe completo (por SKU/local) pra exportação — a tabela
   // balanco_wms só fica com o resumo por classificação, isso aqui é a base cheia.
   const registrosDetalhe = Array.from(detalhePorEndereco.values());
+  // 18/12/2026: o detalhe (~290 mil linhas, 54 MB no banco + sobra a cada
+  // regravação) vai como ARQUIVO gzip no Storage (~3 MB), e a planta 3D ganha
+  // uma tabela já agregada (~8 mil linhas). A tabela balanco_wms_detalhado fica
+  // vazia; só volta a ser usada se o upload do arquivo falhar (fallback abaixo).
+  const detArquivoOk = await gravarDetalheWmsArquivo(registrosDetalhe, onProgress);
+  if (detArquivoOk) {
+    await gravarOcupacaoMapa(registrosDetalhe, onProgress);
+    const resLimpaDet = await supabaseClient.from("balanco_wms_detalhado").delete().neq("id", 0);
+    falharSeErro(resLimpaDet, "Erro ao limpar balanco_wms_detalhado");
+  } else {
+  onProgress("⚠ Detalhe por endereço não subiu como arquivo — gravando na tabela (modo antigo).");
   const resultadoDeleteWmsDet = await supabaseClient.from("balanco_wms_detalhado").delete().neq("id", 0);
   falharSeErro(resultadoDeleteWmsDet, "Erro ao limpar balanco_wms_detalhado");
   // Mais linhas que antes (uma por endereço) — grava 4 lotes por vez.
@@ -3417,6 +3483,8 @@ async function processarBalanco(files, options) {
     resultados.forEach(function(res, k) { falharSeErro(res, "Erro ao gravar balanco_wms_detalhado (lote " + grupo[k] + ")"); });
     onProgress("Detalhe por endereço: " + Math.min(registrosDetalhe.length, (p + 4) * 1000).toLocaleString('pt-BR') +
       " de " + registrosDetalhe.length.toLocaleString('pt-BR') + " linhas gravadas...");
+  }
+  await gravarOcupacaoMapa(registrosDetalhe, onProgress);
   }
 
   const { error: errLimpeza } = await supabaseClient.rpc("limpar_stg_estoque_wms_agg");
