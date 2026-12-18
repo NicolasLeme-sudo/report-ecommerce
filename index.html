@@ -3249,6 +3249,81 @@ function iniciarPendencias() {
 }
 function observarPend() { const m = document.querySelector('main.conteudo'); if (m) pendObs.observe(m, { childList: true, subtree: true }); }
 
+/* ---------------------------------------------------------------------------
+   AUTO-ATUALIZAÇÃO (18/12/2026): a cada 60 s pergunta ao banco só a data do
+   snapshot mais novo da tela aberta (consulta mínima, 1 linha). Se chegou
+   versão nova, recarrega SÓ a tela aberta (sem F5: mantém login, filtros do
+   Outbound e rolagem). Não recarrega com a aba escondida (confere ao voltar),
+   com alguém digitando num campo ou com envio em andamento no Abastecimento.
+--------------------------------------------------------------------------- */
+const AUTO_PAGINAS = { outbound: ['outbound'], inbound: ['inbound', 'estoque'], estoque: ['estoque'], balanco: ['balanco'], reversa: ['reversa'] };
+const autoVisto = {};          // secao -> gerado_em mais novo já exibido
+let autoRodando = false;
+let autoUltimaSecao = null;
+async function autoUltimoSnapshot(secao) {
+  const { data, error } = await supabaseClient.from('dashboard_snapshots').select('gerado_em')
+    .in('pagina', AUTO_PAGINAS[secao]).order('gerado_em', { ascending: false }).limit(1);
+  if (error || !data || !data.length) return null;
+  return data[0].gerado_em;
+}
+function autoOcupado() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && a.type !== 'button') return true;
+  return !!document.querySelector('.progress-box.show');
+}
+function autoAviso(iso) {
+  let el = document.getElementById('autoAviso');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'autoAviso';
+    el.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:9999;background:#1f6feb;color:#fff;padding:8px 14px;border-radius:8px;font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.35);transition:opacity .4s';
+    document.body.appendChild(el);
+  }
+  el.textContent = 'Dados atualizados ' + formatarDataBR(iso);
+  el.style.opacity = '1';
+  clearTimeout(el._t); el._t = setTimeout(function () { el.style.opacity = '0'; }, 6000);
+}
+async function autoRecarregarSecao(secao, iso) {
+  const cfg = REGISTRO_PAGINAS[secao]; if (!cfg) return;
+  const filtros = secao === 'outbound' ? Object.assign({}, outboundFiltros) : null;
+  const rolagem = window.scrollY;
+  await cfg.carregarAtual();
+  if (secaoAtual !== secao) return;
+  if (filtros) {
+    // carregarOutbound zera os filtros: reaplica clicando nos mesmos chips/select
+    const chipM = document.querySelector('#fMarcaChips .chip[data-marca="' + filtros.marca + '"]');
+    if (chipM && filtros.marca !== 'Todas') chipM.click();
+    const chipF = document.querySelector('#fFifoChips .chip[data-fifo="' + filtros.backlog + '"]');
+    if (chipF && filtros.backlog !== 'Todos') chipF.click();
+    const sel = document.getElementById('fMarketplace');
+    if (sel && filtros.marketplace !== 'Todos' && Array.from(sel.options).some(function (o) { return o.value === filtros.marketplace; })) {
+      sel.value = filtros.marketplace; sel.dispatchEvent(new Event('change'));
+    }
+  }
+  window.scrollTo(0, rolagem);
+  autoAviso(iso);
+}
+async function autoVerificar() {
+  if (autoRodando || document.hidden) return;
+  const secao = secaoAtual;
+  if (!AUTO_PAGINAS[secao]) return;
+  autoRodando = true;
+  try {
+    const iso = await autoUltimoSnapshot(secao);
+    if (!iso || secao !== secaoAtual) return;
+    // 1ª conferência desta tela (ou voltou de outra tela, que já recarregou ao abrir): só registra
+    if (!autoVisto[secao] || autoUltimaSecao !== secao) { autoVisto[secao] = iso; autoUltimaSecao = secao; return; }
+    if (iso === autoVisto[secao] || autoOcupado()) return;
+    autoVisto[secao] = iso;
+    await autoRecarregarSecao(secao, iso);
+  } catch (e) { console.warn('auto-atualização:', e); }
+  finally { autoRodando = false; }
+}
+function iniciarAutoAtualizacao() {
+  if (window._autoIniciado) return; window._autoIniciado = true;
+  setInterval(autoVerificar, 60 * 1000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) autoVerificar(); });
+}
+
 function renderLeadtimes(atual) {
   document.getElementById('leadtimeRow').innerHTML =
     mkLeadCard('Leadtime SAP → WMS' + avisoSap(), atual.leadtimes.sap_wms, fmtH) +
@@ -5344,6 +5419,7 @@ async function aplicarSessao(session) {
   mostrarSecao('outbound');
   carregarDatasHistorico();
   iniciarPendencias();
+  iniciarAutoAtualizacao();
   if (perfilAtual === 'admin') { renderCapacidades(); renderDiasEspeciais(); renderExcecoesGabarito(); }
 }
 
