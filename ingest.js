@@ -3406,8 +3406,8 @@ async function processarBalanco(files, options) {
 
     const estoque = estoqueBruto;
     if (estoque === 0) return;
-    // 15/12: endereço K08 fica fora do balanço (pedido do Nicolas): não entra em "Material em análise" nem nas exportações.
-    if (String(r["Local"] || "").substring(0, 3).toUpperCase() === "K08") return;
+    // 29/12: K08 volta a contar como "Material em análise" (todos os K contam, cada um no seu status).
+    // Exceções por endereço ficam na tabela gabarito_endereco_excecao (K05 = Vendável provisório; P01 = Material em análise).
 
     const local = String(r["Local"] || "");
     const barra = String(r["Barra"] || "").trim();
